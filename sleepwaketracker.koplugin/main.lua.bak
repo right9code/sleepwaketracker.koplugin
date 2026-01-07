@@ -1,0 +1,308 @@
+local DataStorage = require("datastorage")
+local Device = require("device")
+local Dispatcher = require("dispatcher")
+local InfoMessage = require("ui/widget/infomessage")
+local InputDialog = require("ui/widget/inputdialog")
+local Menu = require("ui/widget/menu")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local datetime = require("datetime")
+local logger = require("logger")
+local lfs = require("libs/libkoreader-lfs")
+local _ = require("gettext")
+local T = require("ffi/util").template
+local Screen = Device.screen
+
+local SleepWakeTracker = WidgetContainer:extend{
+    name = "sleepwaketracker",
+    is_doc_only = false,
+    data_dir = DataStorage:getDataDir() .. "/sleepwaketracker",
+}
+
+function SleepWakeTracker:init()
+    logger.dbg("SleepWakeTracker: init")
+    
+    -- Create data directory if it doesn't exist
+    local success, err = pcall(function()
+        self:ensureDataDir()
+    end)
+    
+    if not success then
+        logger.err("SleepWakeTracker: Failed to initialize data directory:", err)
+    end
+    
+    -- Register dispatcher actions
+    self:onDispatcherRegisterActions()
+    
+    -- Register to main menu
+    if self.ui and self.ui.menu then
+        self.ui.menu:registerToMainMenu(self)
+    end
+end
+
+function SleepWakeTracker:ensureDataDir()
+    local ok, err = lfs.mkdir(self.data_dir)
+    if not ok and err ~= "File exists" then
+        logger.warn("SleepWakeTracker: Failed to create data directory:", err)
+        -- Try to check if directory exists anyway
+        local attr = lfs.attributes(self.data_dir)
+        if not attr then
+            error("Cannot create or access data directory: " .. self.data_dir)
+        end
+    end
+end
+
+function SleepWakeTracker:onDispatcherRegisterActions()
+    Dispatcher:registerAction("sleepwake_show_today", {
+        category = "none",
+        event = "ShowSleepWakeToday",
+        title = _("Sleep/Wake: Show Today"),
+        general = true,
+    })
+    Dispatcher:registerAction("sleepwake_show_history", {
+        category = "none",
+        event = "ShowSleepWakeHistory",
+        title = _("Sleep/Wake: Show History"),
+        general = true,
+    })
+end
+
+function SleepWakeTracker:getDataFilePath(date_str)
+    -- date_str format: YYYY-MM-DD
+    return self.data_dir .. "/" .. date_str .. ".txt"
+end
+
+function SleepWakeTracker:getCurrentDateString()
+    return os.date("%Y-%m-%d")
+end
+
+function SleepWakeTracker:getCurrentTimeString()
+    return os.date("%H:%M:%S")
+end
+
+function SleepWakeTracker:logEvent(event_type)
+    local date_str = self:getCurrentDateString()
+    local time_str = self:getCurrentTimeString()
+    local filepath = self:getDataFilePath(date_str)
+    
+    local file, err = io.open(filepath, "a")
+    if not file then
+        logger.err("SleepWakeTracker: Failed to open file for writing:", err)
+        return false
+    end
+    
+    file:write(event_type .. "|" .. time_str .. "\n")
+    file:close()
+    
+    logger.dbg("SleepWakeTracker: Logged", event_type, "at", time_str)
+    return true
+end
+
+function SleepWakeTracker:readEventsForDate(date_str)
+    local filepath = self:getDataFilePath(date_str)
+    local events = {}
+    
+    local file = io.open(filepath, "r")
+    if not file then
+        return events -- Return empty table if file doesn't exist
+    end
+    
+    for line in file:lines() do
+        local event_type, time_str = line:match("^([^|]+)|(.+)$")
+        if event_type and time_str then
+            table.insert(events, {
+                type = event_type,
+                time = time_str,
+            })
+        end
+    end
+    
+    file:close()
+    return events
+end
+
+function SleepWakeTracker:getAvailableDates()
+    local dates = {}
+    
+    for entry in lfs.dir(self.data_dir) do
+        if entry:match("^%d%d%d%d%-%d%d%-%d%d%.txt$") then
+            local date_str = entry:sub(1, -5) -- Remove .txt extension
+            table.insert(dates, date_str)
+        end
+    end
+    
+    table.sort(dates, function(a, b) return a > b end) -- Sort descending (newest first)
+    return dates
+end
+
+function SleepWakeTracker:formatEventsForDisplay(events, date_str)
+    if #events == 0 then
+        return {
+            {
+                text = _("No events recorded for this date"),
+            }
+        }
+    end
+    
+    local items = {}
+    
+    -- Add header
+    table.insert(items, {
+        text = T(_("Events for %1"), date_str),
+        is_header = true,
+    })
+    
+    -- Group events by pairs (wake/sleep)
+    local wake_events = {}
+    local sleep_events = {}
+    
+    for _, event in ipairs(events) do
+        if event.type == "WAKE" then
+            table.insert(wake_events, event)
+        elseif event.type == "SLEEP" then
+            table.insert(sleep_events, event)
+        end
+    end
+    
+    -- Display statistics
+    table.insert(items, {
+        text = T(_("Wake events: %1 | Sleep events: %2"), #wake_events, #sleep_events),
+    })
+    
+    table.insert(items, {
+        text = "─────────────────────────",
+    })
+    
+    -- Display all events reverse chronologically (latest on top)
+    for i = #events, 1, -1 do
+        local event = events[i]
+        local icon = event.type == "WAKE" and "☀" or "☾"
+        local event_name = event.type == "WAKE" and _("Wake") or _("Sleep")
+        
+        table.insert(items, {
+            text = T("%1 %2: %3", icon, event_name, event.time),
+        })
+    end
+    
+    return items
+end
+
+function SleepWakeTracker:showEventsForDate(date_str)
+    local events = self:readEventsForDate(date_str)
+    local items = self:formatEventsForDisplay(events, date_str)
+    
+    local menu = Menu:new{
+        title = _("Sleep/Wake Events"),
+        item_table = items,
+        is_borderless = true,
+        is_popout = false,
+        width = Screen:getWidth(),
+        height = Screen:getHeight(),
+    }
+    
+    UIManager:show(menu)
+end
+
+function SleepWakeTracker:onShowSleepWakeToday()
+    local today = self:getCurrentDateString()
+    self:showEventsForDate(today)
+    return true
+end
+
+function SleepWakeTracker:showDateSelector()
+    local dates = self:getAvailableDates()
+    
+    if #dates == 0 then
+        UIManager:show(InfoMessage:new{
+            text = _("No sleep/wake data available yet"),
+            timeout = 2,
+        })
+        return
+    end
+    
+    local items = {}
+    for _, date_str in ipairs(dates) do
+        local events = self:readEventsForDate(date_str)
+        local wake_count = 0
+        local sleep_count = 0
+        
+        for _, event in ipairs(events) do
+            if event.type == "WAKE" then
+                wake_count = wake_count + 1
+            elseif event.type == "SLEEP" then
+                sleep_count = sleep_count + 1
+            end
+        end
+        
+        table.insert(items, {
+            text = T("%1 (☀%2 ☾%3)", date_str, wake_count, sleep_count),
+            callback = function()
+                UIManager:close(self.date_menu)
+                self:showEventsForDate(date_str)
+            end,
+        })
+    end
+    
+    self.date_menu = Menu:new{
+        title = _("Select Date"),
+        item_table = items,
+        is_borderless = true,
+        is_popout = false,
+        width = Screen:getWidth(),
+        height = Screen:getHeight(),
+    }
+    
+    UIManager:show(self.date_menu)
+end
+
+function SleepWakeTracker:onShowSleepWakeHistory()
+    self:showDateSelector()
+    return true
+end
+
+function SleepWakeTracker:onSuspend()
+    logger.dbg("SleepWakeTracker: onSuspend - Device going to sleep")
+    self:logEvent("SLEEP")
+end
+
+function SleepWakeTracker:onResume()
+    logger.dbg("SleepWakeTracker: onResume - Device waking up")
+    self:logEvent("WAKE")
+end
+
+function SleepWakeTracker:addToMainMenu(menu_items)
+    menu_items.sleepwaketracker = {
+        text = _("Sleep/Wake Tracker"),
+        sorting_hint = "tools",
+        sub_item_table = {
+            {
+                text = _("Show Today's Events"),
+                callback = function()
+                    self:onShowSleepWakeToday()
+                end,
+            },
+            {
+                text = _("Show History"),
+                callback = function()
+                    self:onShowSleepWakeHistory()
+                end,
+            },
+            {
+                text = _("About"),
+                callback = function()
+                    UIManager:show(InfoMessage:new{
+                        text = _([[Sleep/Wake Tracker monitors when your device goes to sleep and wakes up.
+
+Events are automatically logged and can be viewed by date.
+
+☀ = Wake event
+☾ = Sleep event]]),
+                        timeout = 5,
+                    })
+                end,
+            },
+        },
+    }
+end
+
+return SleepWakeTracker
