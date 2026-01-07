@@ -29,16 +29,12 @@ A comprehensive plugin that tracks your reading habits by logging device sleep (
 ## Installation
 
 ### On Kobo, Kindle, PocketBook, etc.
-
-1. Connect your device to your computer via USB.
-2. Navigate to the KOReader plugins directory:
+1. Download the latest release from [github releases](https://github.com/right9code/sleepwaketracker.koplugin/releases)
+2. Connect your device to your computer via USB.
+3. Navigate to the KOReader plugins directory:
    - **Kobo:** `.add/koreader/plugins/`
    - **Kindle:** `koreader/plugins/`
-3. Create a new folder named `sleepwaketracker.koplugin`.
-4. Copy the following files into that folder:
-   - `main.lua`
-   - `_meta.lua`
-   - `README.md`
+3. Copy the folder named `sleepwaketracker.koplugin` into this directory in your device.
 5. Eject your device safely and restart KOReader.
 
 ## Usage
